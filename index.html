@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DotPoint CRM</title>
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore-compat.js"></script>
 <style>
 * {
   box-sizing: border-box;
@@ -96,6 +98,15 @@ body {
   color: #ffffff;
   box-shadow: 0 10px 25px rgba(248,113,113,0.45);
 }
+.btn-warning {
+  background: linear-gradient(to right, #f59e0b, #d97706);
+  color: #ffffff;
+  box-shadow: 0 10px 25px rgba(245,158,11,0.45);
+}
+.btn-warning:hover {
+  background: linear-gradient(to right, #d97706, #b45309);
+  transform: translateY(-1px);
+}
 .btn-primary:hover {
   background: linear-gradient(to right, #dc2626, #991b1b);
   transform: translateY(-1px);
@@ -140,12 +151,17 @@ body {
   font-size: 12px;
 }
 .badge-warning {
-  background-color: #fee2e2;
-  color: #b91c1c;
+  background-color: #fffbeb;
+  color: #b45309;
 }
 .badge-success {
   background-color: #ecfdf5;
   color: #16a34a;
+}
+.badge-danger {
+  background-color: #fef2f2;
+  color: #ef4444;
+  border: 1px solid #fecaca;
 }
 .top-bar {
   display: flex;
@@ -178,7 +194,7 @@ body {
 .table-wrapper {
   margin-top: 24px;
   border-radius: 12px;
-  overflow: hidden;
+  overflow-x: auto;
   border: 1px solid #e5e7eb;
 }
 table {
@@ -291,7 +307,7 @@ tbody tr:nth-child(odd) {
             <option value="all">All Statuses</option>
             <option value="Pending">Pending</option>
             <option value="Active">Active</option>
-            <option value="Lapsed">Lapsed</option>
+            <option value="Cancelled">Cancelled</option>
           </select>
         </div>
         <button id="clear-filters" class="btn btn-secondary" type="button">Clear Filters</button>
@@ -348,7 +364,7 @@ tbody tr:nth-child(odd) {
           <select id="policy-status" class="select">
             <option value="Pending">Pending</option>
             <option value="Active">Active</option>
-            <option value="Lapsed">Lapsed</option>
+            <option value="Cancelled">Cancelled</option>
           </select>
         </div>
       </div>
@@ -382,6 +398,11 @@ tbody tr:nth-child(odd) {
     <div id="user-management" class="mt-24" style="display:none;">
       <div class="heading" style="font-size:18px;margin-bottom:8px;">User Management</div>
       <div class="muted">Admin can create users and assign roles.</div>
+      
+      <div class="field-group mt-16">
+         <input id="user-search-input" class="field-input" type="text" placeholder="Search users...">
+      </div>
+
       <div class="field-group">
         <div class="grid-3">
           <div>
@@ -400,6 +421,13 @@ tbody tr:nth-child(odd) {
               <option value="agent">Agent</option>
             </select>
           </div>
+          <div>
+            <label class="field-label" for="new-status">Status</label>
+            <select id="new-status" class="select">
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </div>
         </div>
       </div>
       <div class="btn-row">
@@ -411,11 +439,41 @@ tbody tr:nth-child(odd) {
             <tr>
               <th>Username</th>
               <th>Role</th>
+              <th>Status</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody id="users-body"></tbody>
         </table>
       </div>
+    </div>
+
+    <div id="audit-log-section" class="mt-24" style="display:none;">
+      <div class="heading" style="font-size:18px;margin-bottom:8px;">System Audit Log</div>
+      <div class="muted">Record of all administrative actions.</div>
+      <div class="table-wrapper" style="max-height: 400px; overflow-y: auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Action</th>
+              <th>Performed By</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody id="audit-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="backup-section" class="mt-24" style="display:none; border-top: 1px solid #e5e7eb; padding-top: 24px;">
+       <div class="heading" style="font-size:18px;">Data Backup & Restore</div>
+       <p class="muted">Download a full backup of your data or restore from a file.</p>
+       <div class="btn-row">
+         <button id="backup-btn" class="btn btn-primary">Download Backup</button>
+         <button id="restore-btn" class="btn btn-secondary">Restore from Backup</button>
+         <input type="file" id="restore-file-input" style="display:none" accept=".json">
+       </div>
     </div>
   </div>
 </div>
@@ -451,37 +509,209 @@ var usersTableBody = document.getElementById("users-body");
 var newUsernameInput = document.getElementById("new-username");
 var newPasswordInput = document.getElementById("new-password");
 var newRoleSelect = document.getElementById("new-role");
+var newStatusSelect = document.getElementById("new-status");
 var createUserBtn = document.getElementById("create-user");
+var userSearchInput = document.getElementById("user-search-input");
+var auditLogSection = document.getElementById("audit-log-section");
+var auditBody = document.getElementById("audit-body");
+var backupSection = document.getElementById("backup-section");
+var backupBtn = document.getElementById("backup-btn");
+var restoreBtn = document.getElementById("restore-btn");
+var restoreFileInput = document.getElementById("restore-file-input");
+
 var currentUserNameEl = document.getElementById("current-user-name");
 var currentUserRoleEl = document.getElementById("current-user-role");
+
+// --- FIREBASE CONFIGURATION ---
+// 1. Go to https://console.firebase.google.com/
+// 2. Create a new project
+// 3. Go to Project Settings > General > Your apps > Web app
+// 4. Copy the "firebaseConfig" object and paste it below
+var firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+  projectId: "YOUR_PROJECT_ID",
+  storageBucket: "YOUR_PROJECT_ID.appspot.com",
+  messagingSenderId: "YOUR_SENDER_ID",
+  appId: "YOUR_APP_ID"
+};
+// ------------------------------
+
+var db = null;
+var useCloud = false;
+
+try {
+  if (firebaseConfig.apiKey !== "YOUR_API_KEY" && typeof firebase !== "undefined") {
+    firebase.initializeApp(firebaseConfig);
+    db = firebase.firestore();
+    useCloud = true;
+    console.log("Connected to Cloud Database");
+  } else {
+    console.log("Using Local Storage (Offline Mode)");
+  }
+} catch (e) {
+  console.error("Firebase Init Error:", e);
+}
+
 var records = [];
 var users = [];
+var auditLogs = [];
 var currentUser = null;
 var editIndex = null;
+var editRecordId = null;
 var uploadTargetIndex = null;
-function loadUsers() {
-  var stored = localStorage.getItem("dotpoint_users");
-  if (stored) {
-    try {
-      var parsed = JSON.parse(stored);
-      if (Array.isArray(parsed)) {
-        users = parsed;
-      }
-    } catch (error) {
-      users = [];
-    }
-  }
-  if (!users.length) {
-    users = [
-      { username: "admin", password: "dotpoint123", role: "admin" },
-      { username: "lead", password: "lead123", role: "team_leader" },
-      { username: "agent", password: "agent123", role: "agent" }
-    ];
-    saveUsers();
+var editUserIndex = null;
+var editUserId = null;
+
+function logAction(action, details) {
+  if (!currentUser) return;
+  var entry = {
+    timestamp: new Date().toISOString(),
+    action: action,
+    performedBy: currentUser.username,
+    details: details
+  };
+  
+  if (useCloud) {
+    db.collection("auditLogs").add(entry);
+  } else {
+    auditLogs.unshift(entry);
+    saveAuditLogs();
+    renderAuditLogs();
   }
 }
+
+function loadAuditLogs() {
+  if (useCloud) {
+    db.collection("auditLogs").orderBy("timestamp", "desc").limit(100).onSnapshot(function(snapshot) {
+      auditLogs = snapshot.docs.map(function(doc) {
+        return doc.data();
+      });
+      renderAuditLogs();
+    });
+  } else {
+    var stored = localStorage.getItem("dotpoint_audit_logs");
+    if (stored) {
+      try {
+        auditLogs = JSON.parse(stored);
+      } catch (e) {
+        auditLogs = [];
+      }
+    }
+  }
+}
+
+function saveAuditLogs() {
+  if (!useCloud) {
+    // Keep only last 500 logs locally to prevent storage overflow
+    if (auditLogs.length > 500) {
+      auditLogs = auditLogs.slice(0, 500);
+    }
+    localStorage.setItem("dotpoint_audit_logs", JSON.stringify(auditLogs));
+  }
+}
+
+function renderAuditLogs() {
+  if (!auditBody) return;
+  var rows = auditLogs.map(function(log) {
+    var date = new Date(log.timestamp).toLocaleString();
+    return "<tr>" +
+      "<td style='font-size:11px;color:#666;'>" + date + "</td>" +
+      "<td><span class='badge badge-warning'>" + log.action + "</span></td>" +
+      "<td>" + log.performedBy + "</td>" +
+      "<td style='font-size:12px;'>" + log.details + "</td>" +
+      "</tr>";
+  }).join("");
+  auditBody.innerHTML = rows;
+}
+
+function loadRecords() {
+  if (useCloud) {
+    db.collection("records").onSnapshot(function(snapshot) {
+      records = snapshot.docs.map(function(doc) {
+        var data = doc.data();
+        data._id = doc.id;
+        return data;
+      });
+      migrateLapsedRecords();
+      renderRecords();
+    });
+  } else {
+    var stored = localStorage.getItem("dotpoint_records");
+    if (stored) {
+      try {
+        records = JSON.parse(stored);
+      } catch (e) {
+        records = [];
+      }
+    }
+    migrateLapsedRecords();
+    renderRecords();
+  }
+}
+
+function saveRecords() {
+  if (!useCloud) {
+    localStorage.setItem("dotpoint_records", JSON.stringify(records));
+  }
+}
+
+function loadUsers() {
+  if (useCloud) {
+    db.collection("users").onSnapshot(function(snapshot) {
+      var loadedUsers = snapshot.docs.map(function(doc) {
+        var data = doc.data();
+        data._id = doc.id;
+        if (!data.status) data.status = "active"; // Migration
+        return data;
+      });
+      if (loadedUsers.length === 0) {
+        seedCloudUsers();
+      } else {
+        users = loadedUsers;
+        renderUsers();
+      }
+    });
+  } else {
+    var stored = localStorage.getItem("dotpoint_users");
+    if (stored) {
+      try {
+        var parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          users = parsed;
+          // Local migration
+          users.forEach(function(u) { if (!u.status) u.status = "active"; });
+        }
+      } catch (error) {
+        users = [];
+      }
+    }
+    if (!users.length) {
+      users = [
+        { username: "admin", password: "dotpoint123", role: "admin", status: "active" },
+        { username: "lead", password: "lead123", role: "team_leader", status: "active" },
+        { username: "agent", password: "agent123", role: "agent", status: "active" }
+      ];
+      saveUsers();
+    }
+  }
+}
+
+function seedCloudUsers() {
+  var initialUsers = [
+    { username: "admin", password: "dotpoint123", role: "admin", status: "active" },
+    { username: "lead", password: "lead123", role: "team_leader", status: "active" },
+    { username: "agent", password: "agent123", role: "agent", status: "active" }
+  ];
+  initialUsers.forEach(function(u) {
+    db.collection("users").add(u);
+  });
+}
+
 function saveUsers() {
-  localStorage.setItem("dotpoint_users", JSON.stringify(users));
+  if (!useCloud) {
+    localStorage.setItem("dotpoint_users", JSON.stringify(users));
+  }
 }
 function loadCurrentUser() {
   var stored = sessionStorage.getItem("dotpoint_current_user");
@@ -506,12 +736,113 @@ function renderUsers() {
   if (!usersTableBody) {
     return;
   }
+  var searchTerm = userSearchInput ? userSearchInput.value.trim().toLowerCase() : "";
+  
   var rows = users
-    .map(function (user) {
-      return "<tr><td>" + user.username + "</td><td>" + formatRole(user.role) + "</td></tr>";
+    .filter(function(user) {
+       if (!searchTerm) return true;
+       return user.username.toLowerCase().indexOf(searchTerm) !== -1 || 
+              user.role.toLowerCase().indexOf(searchTerm) !== -1;
+    })
+    .map(function (user, index) {
+      // Find actual index in main array for actions
+      var realIndex = users.indexOf(user);
+      
+      var statusBadge = user.status === "inactive" 
+        ? "<span class='badge badge-danger'>Inactive</span>" 
+        : "<span class='badge badge-success'>Active</span>";
+
+      return "<tr>" +
+        "<td>" + user.username + "</td>" +
+        "<td>" + formatRole(user.role) + "</td>" +
+        "<td>" + statusBadge + "</td>" +
+        "<td>" +
+           "<button data-user-index=\"" + realIndex + "\" class=\"btn btn-secondary btn-sm reset-pwd-btn\">Reset Pwd</button> " +
+           "<button data-user-index=\"" + realIndex + "\" class=\"btn btn-primary btn-sm edit-user-btn\">Edit</button> " +
+           "<button data-user-index=\"" + realIndex + "\" class=\"btn btn-secondary btn-sm delete-user-btn\">Delete</button>" +
+         "</td>" +
+         "</tr>";
     })
     .join("");
   usersTableBody.innerHTML = rows;
+  
+  var resetBtns = usersTableBody.querySelectorAll(".reset-pwd-btn");
+  resetBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var index = parseInt(btn.getAttribute("data-user-index"), 10);
+      resetUserPassword(index);
+    });
+  });
+
+  var editUserBtns = usersTableBody.querySelectorAll(".edit-user-btn");
+  editUserBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var index = parseInt(btn.getAttribute("data-user-index"), 10);
+      startEditUser(index);
+    });
+  });
+
+  var deleteUserBtns = usersTableBody.querySelectorAll(".delete-user-btn");
+  deleteUserBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var index = parseInt(btn.getAttribute("data-user-index"), 10);
+      deleteUser(index);
+    });
+  });
+}
+
+function deleteUser(index) {
+  var user = users[index];
+  if (!user) return;
+  if (confirm("Are you sure you want to delete user " + user.username + "?")) {
+     logAction("DELETE_USER", "Deleted user: " + user.username);
+     if (useCloud) {
+       if (user._id) {
+         db.collection("users").doc(user._id).delete();
+       }
+     } else {
+       users.splice(index, 1);
+       saveUsers();
+       renderUsers();
+     }
+  }
+}
+
+function startEditUser(index) {
+  var user = users[index];
+  if (!user) return;
+  
+  editUserIndex = index;
+  editUserId = user._id || null;
+  
+  newUsernameInput.value = user.username;
+  newPasswordInput.value = user.password;
+  newRoleSelect.value = user.role;
+  if (newStatusSelect) newStatusSelect.value = user.status || "active";
+  
+  createUserBtn.textContent = "Update User";
+  
+  // Scroll to form
+  userManagementSection.scrollIntoView({ behavior: 'smooth' });
+}
+function resetUserPassword(index) {
+  var user = users[index];
+  if (!user) {
+    return;
+  }
+  var newPass = prompt("Enter new password for " + user.username + ":");
+  if (newPass) {
+    logAction("RESET_PASSWORD", "Reset password for user: " + user.username);
+    if (useCloud) {
+      if (user._id) {
+        db.collection("users").doc(user._id).update({ password: newPass });
+      }
+    } else {
+      user.password = newPass;
+      saveUsers();
+    }
+    alert("Password for " + user.username + " has been reset.");
+  }
 }
 function createUser() {
   if (!currentUser || currentUser.role !== "admin") {
@@ -520,21 +851,57 @@ function createUser() {
   var username = newUsernameInput.value.trim();
   var password = newPasswordInput.value;
   var role = newRoleSelect.value;
+  var status = newStatusSelect ? newStatusSelect.value : "active";
+  
   if (!username || !password) {
     return;
   }
+  
+  // Check if updating existing user
+  if (editUserIndex !== null || editUserId) {
+      var updatedUser = { username: username, password: password, role: role, status: status };
+      logAction("UPDATE_USER", "Updated user: " + username + " (Role: " + role + ", Status: " + status + ")");
+      
+      if (useCloud && editUserId) {
+          db.collection("users").doc(editUserId).update(updatedUser);
+      } else if (!useCloud && editUserIndex !== null) {
+          users[editUserIndex] = updatedUser;
+          saveUsers();
+          renderUsers();
+      }
+      
+      // Reset form and state
+      newUsernameInput.value = "";
+      newPasswordInput.value = "";
+      newRoleSelect.value = "agent";
+      if (newStatusSelect) newStatusSelect.value = "active";
+      createUserBtn.textContent = "Create User";
+      editUserIndex = null;
+      editUserId = null;
+      return;
+  }
+
   var exists = users.some(function (user) {
     return user.username === username;
   });
   if (exists) {
+    alert("User already exists!");
     return;
   }
-  users.push({ username: username, password: password, role: role });
-  saveUsers();
+  var newUser = { username: username, password: password, role: role, status: status };
+  logAction("CREATE_USER", "Created user: " + username + " (Role: " + role + ")");
+  
+  if (useCloud) {
+    db.collection("users").add(newUser);
+  } else {
+    users.push(newUser);
+    saveUsers();
+    renderUsers();
+  }
   newUsernameInput.value = "";
   newPasswordInput.value = "";
   newRoleSelect.value = "agent";
-  renderUsers();
+  if (newStatusSelect) newStatusSelect.value = "active";
 }
 function setTodayDate() {
   var today = new Date();
@@ -565,9 +932,14 @@ function applyRolePermissions() {
   if (userManagementSection) {
     if (currentUser.role === "admin") {
       userManagementSection.style.display = "block";
+      if (auditLogSection) auditLogSection.style.display = "block";
+      if (backupSection) backupSection.style.display = "block";
       renderUsers();
+      renderAuditLogs(); // Ensure logs are shown
     } else {
       userManagementSection.style.display = "none";
+      if (auditLogSection) auditLogSection.style.display = "none";
+      if (backupSection) backupSection.style.display = "none";
     }
   }
   renderRecords();
@@ -583,6 +955,10 @@ function handleLogin() {
     return user.username === username && user.password === password;
   });
   if (matchedUser) {
+    if (matchedUser.status === "inactive") {
+       loginError.textContent = "Account deactivated. Contact Admin.";
+       return;
+    }
     currentUser = { username: matchedUser.username, role: matchedUser.role };
     sessionStorage.setItem("dotpoint_is_logged_in", "true");
     sessionStorage.setItem("dotpoint_current_user", JSON.stringify(currentUser));
@@ -608,16 +984,38 @@ logoutBtn.addEventListener("click", function () {
   sessionStorage.removeItem("dotpoint_is_logged_in");
   sessionStorage.removeItem("dotpoint_current_user");
   currentUser = null;
+  clearForm(); // Clear any edit state
   showLogin();
 });
-loadUsers();
 loadCurrentUser();
+loadUsers();
+loadRecords();
+loadAuditLogs(); // Load audit logs
+
 if (sessionStorage.getItem("dotpoint_is_logged_in") === "true" && currentUser) {
   applyRolePermissions();
   showCrm();
 } else {
   showLogin();
 }
+
+function migrateLapsedRecords() {
+  var changed = false;
+  records.forEach(function(r) {
+    if (r.status === "Lapsed") {
+      r.status = "Cancelled";
+      changed = true;
+      if (useCloud && r._id) {
+        db.collection("records").doc(r._id).update({ status: "Cancelled" });
+      }
+    }
+  });
+  if (changed && !useCloud) {
+    saveRecords();
+    renderRecords();
+  }
+}
+
 function clearForm() {
   setTodayDate();
   agentNameInput.value = "";
@@ -629,7 +1027,10 @@ function clearForm() {
   idNumberInput.value = "";
   policyStatusInput.value = "Pending";
   editIndex = null;
+  editRecordId = null;
   addRecordBtn.textContent = "Add Record";
+  addRecordBtn.classList.add("btn-primary");
+  addRecordBtn.classList.remove("btn-warning");
 }
 resetFormBtn.addEventListener("click", function () {
   clearForm();
@@ -651,22 +1052,66 @@ function addRecord() {
   if (!hasCoreFields) {
     return;
   }
-  if (editIndex !== null && currentUser && currentUser.role === "admin") {
-    var existing = records[editIndex];
-    if (existing) {
-      record.documentName = existing.documentName || null;
-      records[editIndex] = record;
+  
+  // Check for duplicate Policy Number
+  if (record.policyNumber) {
+    var isDuplicate = records.some(function(r, i) {
+      if (r.policyNumber !== record.policyNumber) return false;
+      // If editing, allow same policy number for the record being edited
+      if (useCloud && editRecordId && r._id === editRecordId) return false;
+      if (!useCloud && editIndex !== null && i === editIndex) return false;
+      return true;
+    });
+
+    if (isDuplicate) {
+      alert("Error: Policy Number '" + record.policyNumber + "' already exists.");
+      return;
+    }
+  }
+
+  if (currentUser && currentUser.role === "admin" && (editIndex !== null || editRecordId)) {
+    if (useCloud && editRecordId) {
+       db.collection("records").doc(editRecordId).update(record);
+       logAction("UPDATE_RECORD", "Updated record for client: " + record.clientName);
+    } else if (!useCloud && editIndex !== null) {
+       var existing = records[editIndex];
+       if (existing) {
+         record.documentName = existing.documentName || null;
+         records[editIndex] = record;
+         saveRecords();
+         renderRecords();
+         logAction("UPDATE_RECORD", "Updated record for client: " + record.clientName);
+       }
     }
   } else {
-    records.push(record);
+    if (useCloud) {
+      db.collection("records").add(record);
+      logAction("CREATE_RECORD", "Created record for client: " + record.clientName);
+    } else {
+      records.push(record);
+      saveRecords();
+      renderRecords();
+      logAction("CREATE_RECORD", "Created record for client: " + record.clientName);
+    }
   }
   clearForm();
-  renderRecords();
 }
 addRecordBtn.addEventListener("click", addRecord);
 function deleteRecord(index) {
-  records.splice(index, 1);
-  renderRecords();
+  var r = records[index];
+  if (!r) return;
+  if (confirm("Are you sure you want to delete record for " + r.clientName + "?")) {
+     logAction("DELETE_RECORD", "Deleted record for client: " + r.clientName);
+     if (useCloud) {
+       if (r._id) {
+         db.collection("records").doc(r._id).delete();
+       }
+     } else {
+       records.splice(index, 1);
+       saveRecords();
+       renderRecords();
+     }
+  }
 }
 function startEdit(index) {
   if (!currentUser || currentUser.role !== "admin") {
@@ -677,6 +1122,11 @@ function startEdit(index) {
     return;
   }
   editIndex = index;
+  if (record._id) {
+    editRecordId = record._id;
+  } else {
+    editRecordId = null;
+  }
   captureDateInput.value = record.captureDate;
   agentNameInput.value = record.agentName;
   agentCodeInput.value = record.agentCode;
@@ -686,7 +1136,13 @@ function startEdit(index) {
   clientCellInput.value = record.clientCell;
   idNumberInput.value = record.idNumber;
   policyStatusInput.value = record.status;
-  addRecordBtn.textContent = "Save Changes";
+  
+  addRecordBtn.textContent = "Update Record";
+  addRecordBtn.classList.remove("btn-primary");
+  addRecordBtn.classList.add("btn-warning"); // Visual cue
+  
+  // Scroll to form so user sees the data
+  document.querySelector(".app-shell").scrollIntoView({ behavior: "smooth" });
 }
 function startUpload(index) {
   uploadTargetIndex = index;
@@ -728,14 +1184,29 @@ function renderRecords() {
     .map(function (item) {
       var record = item.record;
       var index = item.index;
-      var statusClass = record.status === "Active" ? "badge badge-success" : "badge badge-warning";
+      
+      var statusClass = "badge badge-warning";
+      if (record.status === "Active") statusClass = "badge badge-success";
+      if (record.status === "Cancelled") statusClass = "badge badge-danger";
+
       var safeCapture = record.captureDate || "";
-      var documentCell = record.documentName ? "<span class=\"tag-pill\">" + record.documentName + "</span>" : "<span class=\"muted\">None</span>";
-      var actions = "<button data-action=\"upload\" data-index=\"" + index + "\" class=\"btn btn-secondary btn-sm\">Upload</button>";
+      
+      var documentCell = "<span class=\"muted\">None</span>";
+      if (record.documentName) {
+        documentCell = "<span class=\"tag-pill\">" + record.documentName + "</span>";
+        if (currentUser && currentUser.role === "admin") {
+           documentCell += " <button data-action=\"delete-doc\" data-index=\"" + index + "\" class=\"btn btn-ghost btn-sm\" title=\"Remove Document\" style=\"padding:0 6px;margin-left:6px;height:20px;line-height:1;font-size:14px;border-color:#fca5a5;color:#ef4444;\">&times;</button>";
+        }
+      }
+
+      var actions = "<div style='display:flex; gap:5px;'>";
+      actions += "<button data-action=\"upload\" data-index=\"" + index + "\" class=\"btn btn-secondary btn-sm\">Upload</button>";
+      
       if (currentUser && currentUser.role === "admin") {
-        actions += "<button data-action=\"edit\" data-index=\"" + index + "\" class=\"btn btn-secondary btn-sm\">Edit</button>";
+        actions += "<button data-action=\"edit\" data-index=\"" + index + "\" class=\"btn btn-primary btn-sm\">Edit</button>";
         actions += "<button data-action=\"delete\" data-index=\"" + index + "\" class=\"btn btn-secondary btn-sm\">Delete</button>";
       }
+      actions += "</div>";
       return "<tr>" +
         "<td>" + safeCapture + "</td>" +
         "<td>" + record.agentName + "</td>" +
@@ -759,7 +1230,8 @@ function renderRecords() {
     if (isNaN(index)) {
       return;
     }
-    btn.addEventListener("click", function () {
+    btn.addEventListener("click", function (e) {
+      e.stopPropagation(); // Prevent row click if any
       if (action === "delete") {
         if (!currentUser || currentUser.role !== "admin") {
           return;
@@ -772,6 +1244,19 @@ function renderRecords() {
         startEdit(index);
       } else if (action === "upload") {
         startUpload(index);
+      } else if (action === "delete-doc") {
+         if (!currentUser || currentUser.role !== "admin") return;
+         if (confirm("Are you sure you want to remove the document?")) {
+             var r = records[index];
+             logAction("DELETE_DOC", "Removed document from record: " + r.clientName);
+             if (useCloud && r._id) {
+                 db.collection("records").doc(r._id).update({ documentName: null });
+             } else {
+                 records[index].documentName = null;
+                 saveRecords();
+                 renderRecords();
+             }
+         }
       }
     });
   });
@@ -789,18 +1274,75 @@ if (recordFileInput) {
     if (!record) {
       return;
     }
-    record.documentName = file.name;
+    logAction("UPLOAD_DOC", "Uploaded " + file.name + " for: " + record.clientName);
+    if (useCloud) {
+      if (record._id) {
+        db.collection("records").doc(record._id).update({ documentName: file.name });
+      }
+    } else {
+      record.documentName = file.name;
+      saveRecords();
+      renderRecords();
+    }
     uploadTargetIndex = null;
-    renderRecords();
   });
 }
 searchInput.addEventListener("input", renderRecords);
+if (userSearchInput) {
+  userSearchInput.addEventListener("input", renderUsers);
+}
 statusFilter.addEventListener("change", renderRecords);
 clearFilters.addEventListener("click", function () {
   searchInput.value = "";
   statusFilter.value = "all";
   renderRecords();
 });
+function backupData() {
+  var backup = {
+    version: "1.0",
+    timestamp: new Date().toISOString(),
+    records: records,
+    users: users,
+    auditLogs: auditLogs
+  };
+  var json = JSON.stringify(backup, null, 2);
+  downloadFile("dotpoint-full-backup-" + new Date().toISOString().slice(0,10) + ".json", json, "application/json");
+  logAction("BACKUP", "Downloaded full system backup");
+}
+function restoreData(event) {
+  var file = event.target.files[0];
+  if (!file) return;
+  
+  var reader = new FileReader();
+  reader.onload = function(e) {
+    try {
+      var backup = JSON.parse(e.target.result);
+      if (backup.records && Array.isArray(backup.records)) {
+        records = backup.records;
+        saveRecords();
+      }
+      if (backup.users && Array.isArray(backup.users)) {
+        users = backup.users;
+        saveUsers();
+      }
+      if (backup.auditLogs && Array.isArray(backup.auditLogs)) {
+        auditLogs = backup.auditLogs;
+        saveAuditLogs();
+      }
+      alert("System restored successfully from backup.");
+      logAction("RESTORE", "Restored system from backup file");
+      location.reload();
+    } catch (err) {
+      alert("Error restoring backup: " + err.message);
+    }
+  };
+  reader.readAsText(file);
+}
+
+if (backupBtn) backupBtn.addEventListener("click", backupData);
+if (restoreBtn) restoreBtn.addEventListener("click", function() { restoreFileInput.click(); });
+if (restoreFileInput) restoreFileInput.addEventListener("change", restoreData);
+
 function downloadFile(filename, content, type) {
   var blob = new Blob([content], { type: type });
   var url = URL.createObjectURL(blob);
