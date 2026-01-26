@@ -297,6 +297,11 @@ tbody tr:nth-child(odd) {
         <div class="user-chip-role" id="current-user-role"></div>
       </div>
     </div>
+    <div id="connection-alert" style="background:#fff7ed; border:1px solid #fdba74; color:#9a3412; padding:12px; border-radius:8px; margin-top:16px; font-size:14px; display:none;">
+       <strong>⚠️ Offline / Local Mode:</strong> You are currently using the browser's local storage. Data captured here 
+       <strong>will NOT be visible</strong> to other users or on other devices (like your phone). 
+       <br><span style="font-size:12px; opacity:0.9;">To sync data across devices, you must configure the Cloud Database (Firebase).</span>
+    </div>
     <div class="top-bar mt-24">
       <div class="top-bar-left">
         <div class="top-search">
@@ -528,26 +533,28 @@ var currentUserRoleEl = document.getElementById("current-user-role");
 // 3. Go to Project Settings > General > Your apps > Web app
 // 4. Copy the "firebaseConfig" object and paste it below
 var firebaseConfig = {
-  apiKey: "YOUR_API_KEY",
-  authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
-  projectId: "YOUR_PROJECT_ID",
-  storageBucket: "YOUR_PROJECT_ID.appspot.com",
-  messagingSenderId: "YOUR_SENDER_ID",
-  appId: "YOUR_APP_ID"
+  apiKey: "AIzaSyAtyOl9cPOQFhTF0tTBBJiLMr6MhnoZH5w",
+  authDomain: "dotpoint-e43c5.firebaseapp.com",
+  projectId: "dotpoint-e43c5",
+  storageBucket: "dotpoint-e43c5.firebasestorage.app",
+  messagingSenderId: "546050024314",
+  appId: "1:546050024314:web:95ec3de654d53dc9cdacc3"
 };
-// ------------------------------
+// --- END FIREBASE CONFIG ---
 
 var db = null;
 var useCloud = false;
 
 try {
-  if (firebaseConfig.apiKey !== "YOUR_API_KEY" && typeof firebase !== "undefined") {
+  if (typeof firebase !== "undefined") {
     firebase.initializeApp(firebaseConfig);
     db = firebase.firestore();
     useCloud = true;
-    console.log("Connected to Cloud Database");
+    console.log("Connected to Cloud Database (Firebase)");
   } else {
     console.log("Using Local Storage (Offline Mode)");
+    var alertEl = document.getElementById("connection-alert");
+    if (alertEl) alertEl.style.display = "block";
   }
 } catch (e) {
   console.error("Firebase Init Error:", e);
